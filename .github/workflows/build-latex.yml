@@ -1,88 +1,80 @@
 name: Build LaTeX Resume
+
 on:
   push:
     paths:
       - 'Akshit_Resume.tex'
-  workflow_dispatch:  # Allow manual triggering
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TEX_FILE: Akshit_Resume.tex
+  PDF_NAME: Akshit Soni.pdf
+  PNG_NAME: resume.png
 
 jobs:
   build_latex:
     runs-on: ubuntu-latest
     steps:
-      - name: Set up Git repository
-        uses: actions/checkout@v3
-        with:
-          token: ${{ secrets.TOKEN_GITHUB }}
-          fetch-depth: 0
-      
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Compile LaTeX document
-        uses: xu-cheng/latex-action@v2
+        uses: xu-cheng/latex-action@v3
         with:
-          root_file: Akshit_Resume.tex
+          root_file: ${{ env.TEX_FILE }}
           work_in_root_file_dir: true
-      
-      - name: Rename output PDF
+
+      - name: Rename PDF and generate PNG preview
         run: |
-          mv Akshit_Resume.pdf "Akshit Soni.pdf"
-      
-      - name: Uploading artifact
+          mv "${TEX_FILE%.tex}.pdf" "$PDF_NAME"
+          if ! command -v pdftoppm >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          pdftoppm -png -r 300 -singlefile "$PDF_NAME" "${PNG_NAME%.png}"
+
+      - name: Upload PDF artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PDF
-          path: "Akshit Soni.pdf"
-      
-      - name: Install ghostscript and imagemagick
-        run: |
-          sudo apt-get update --fix-missing
-          sudo apt-get install -y ghostscript imagemagick
-      
-      - name: Change ImageMagick security policy
-        run: |
-          sudo sed -i 's/rights="none" pattern="PDF"/rights="read|write" pattern="PDF"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="height" value="[^"]*"/name="height" value="128KP"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="width" value="[^"]*"/name="width" value="128KP"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="area" value="[^"]*"/name="area" value="128MP"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="disk" value="[^"]*"/name="disk" value="8GiB"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="map" value="[^"]*"/name="map" value="4GiB"/' /etc/ImageMagick-6/policy.xml
-          sudo sed -i 's/name="memory" value="[^"]*"/name="memory" value="2GiB"/' /etc/ImageMagick-6/policy.xml
-      
-      - name: Convert PDF to PNG
-        run: |
-          # Using explicit shell escaping for filenames with spaces
-          INPUT_PDF="Akshit Soni.pdf"
-          OUTPUT_PNG="resume.png"
+          name: resume-pdf
+          path: ${{ env.PDF_NAME }}
+          if-no-files-found: error
 
-          convert -density 900 -background white -alpha off "$INPUT_PDF" -resize 25% -quality 90 -colorspace RGB "$OUTPUT_PNG"
-      
-      - name: Update README with image
+      - name: Update README
         run: |
-          # Create or update README.md with image
-          if [ -f README.md ]; then
-            # Check if README already has the image
-            if grep -q "!\[Resume\]" README.md; then
-              echo "Image already in README, updating timestamp only"
-            else
-              # Add image to README
-              echo -e "\n## Resume Preview\n\n![Resume](resume.png)\n" >> README.md
-            fi
+          TIMESTAMP="Last updated: $(date '+%B %d, %Y')"
+
+          if [ ! -f README.md ]; then
+            printf "# Akshit Soni's Resume\n\n![Resume](%s)\n\n%s\n" "$PNG_NAME" "$TIMESTAMP" > README.md
           else
-            # Create new README with image
-            echo -e "# Akshit Soni's Resume\n\n![Resume](resume.png)\n" > README.md
+            if ! grep -q '!\[Resume\]' README.md; then
+              printf "\n## Resume Preview\n\n![Resume](%s)\n" "$PNG_NAME" >> README.md
+            fi
+
+            if grep -q '^Last updated:' README.md; then
+              sed -i "s|^Last updated:.*|$TIMESTAMP|" README.md
+            else
+              printf "\n%s\n" "$TIMESTAMP" >> README.md
+            fi
           fi
-          
-          # Add last updated timestamp
-          sed -i '/Last updated:/d' README.md
-          echo -e "\nLast updated: $(date '+%B %d, %Y')" >> README.md
-      
-      - name: Commit changes
+
+      - name: Commit and push changes
         run: |
-          git config --local user.email "action[bot]@github.com"
           git config --local user.name "github-actions[bot]"
-          git add "Akshit Soni.pdf" resume.png README.md
-          git commit -m "[Automated] Update resume PDF and preview image" || echo "No changes to commit"
-      
-      - name: Push changes
-        uses: ad-m/github-push-action@master
-        with:
-          github_token: ${{ secrets.TOKEN_GITHUB }}
-          branch: ${{ github.ref_name }}
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$PDF_NAME" "$PNG_NAME" README.md
+
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "[Automated] Update resume PDF and preview [skip ci]"
+          git push
